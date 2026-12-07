@@ -75,14 +75,29 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
   $install_cmd rlwrap
   $install_cmd ripgrep
   $install_cmd imagemagick
+  $install_cmd lazygit
   # unity/c# dev: roslyn LS needs the dotnet sdk (mac gets it via brew cask above)
   # rider itself comes from the jetbrains toolbox app: mac via brew cask above,
   # linux has no clean apt path - grab the tarball from jetbrains.com/toolbox-app
   if [[ "$platform" == "Linux" ]]; then
     $install_cmd dotnet-sdk-9.0
-    # terminal (mac gets it via brew cask above). ghostty has no ubuntu/mint repo
-    # pre-26.04; this is the installer ghostty.org officially links (handles mint)
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/mkasberg/ghostty-ubuntu/HEAD/install.sh)"
+    # nas mounts in fstab (see setup/migrate) and yubikey sudo/polkit (below)
+    $install_cmd cifs-utils libpam-u2f
+    # terminal (mac gets it via brew cask above). ubuntu 26.04+ (pop 26.04) ships
+    # ghostty in apt; older bases (mint 22) need the installer ghostty.org links
+    $install_cmd ghostty ||
+      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/mkasberg/ghostty-ubuntu/HEAD/install.sh)"
+    # the nvim config wants 0.12+; if apt's is older, use the release tarball in
+    # /opt the same way it was set up by hand on mint
+    nvim_minor=$(nvim --version 2>/dev/null | head -n1 | sed -E 's/^NVIM v0\.([0-9]+).*/\1/')
+    if [[ -z "$nvim_minor" || "$nvim_minor" -lt 12 ]]; then
+      curl -fL -o /tmp/nvim.tar.gz https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz
+      sudo rm -rf /opt/nvim-latest
+      sudo mkdir -p /opt/nvim-latest
+      sudo tar -xzf /tmp/nvim.tar.gz -C /opt/nvim-latest --strip-components=1
+      sudo ln -sfn /opt/nvim-latest /opt/nvim
+      sudo ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
+    fi
   fi
 
   git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
@@ -121,6 +136,32 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
   git config --global core.autocrlf input
   git config --global --add alias.pushu '!git push -u origin $(git symbolic-ref --short HEAD)'
   git config --global --add alias.track '!git branch --set-upstream-to=origin/`git symbolic-ref --short HEAD`'
+fi
+
+if [[ "$platform" == "Linux" && -f "$HOME/.config/Yubico/u2f_keys" ]]; then
+  read -p "Set up YubiKey for sudo/polkit?" -n 1 -r
+  if [[ $REPLY =~ ^[Yy]$ ]]; then
+    # u2f_keys comes back from setup/migrate (or re-register: pamu2fcfg > that file).
+    # "sufficient" + placed above common-auth: touch the key, or fall through to the
+    # normal password prompt. polkit-1 ships in /usr/lib/pam.d; copy the whole
+    # stack into /etc so the override keeps common-auth (a lone u2f line won't).
+    u2f_line="auth sufficient pam_u2f.so cue"
+    if [[ ! -f /etc/pam.d/polkit-1 && -f /usr/lib/pam.d/polkit-1 ]]; then
+      sudo cp /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1
+    fi
+    for pam_file in /etc/pam.d/sudo /etc/pam.d/polkit-1; do
+      [[ -f "$pam_file" ]] || continue
+      if ! grep -qF "$u2f_line" "$pam_file"; then
+        sudo cp "$pam_file" "$pam_file.bak"
+        if head -n1 "$pam_file" | grep -q '^#%PAM'; then
+          sudo sed -i "1a $u2f_line" "$pam_file"
+        else
+          sudo sed -i "1i $u2f_line" "$pam_file"
+        fi
+      fi
+    done
+    echo "Test 'sudo -k && sudo true' in ANOTHER terminal before closing this one"
+  fi
 fi
 
 read -p "Perform Linking?" -n 1 -r
