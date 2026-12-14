@@ -1,4 +1,4 @@
--- C# for Unity: roslyn.nvim runs the official Roslyn language server
+-- C# for Unity and Godot: roslyn.nvim runs the official Roslyn language server
 -- (same engine as VS Code's C# extension, none of the Dev Kit licensing nonsense).
 -- LazyVim's lang.dotnet extra still uses the discontinued omnisharp, so we go direct.
 return {
@@ -67,15 +67,20 @@ return {
 			lock_target = true,
 			-- unity projects aren't git repos, so discovery can wander into sibling
 			-- projects; pick the sln whose folder is a unity project root above this
-			-- file. only .sln: the unity editor package regenerates .sln exclusively,
+			-- file. only .sln for unity: the unity editor package regenerates .sln exclusively,
 			-- so a .slnx alongside it is a stale one-off from another tool
 			choose_target = function(targets)
 				local bufname = vim.api.nvim_buf_get_name(0)
 				return vim.iter(targets):find(function(target)
 					local dir = vim.fs.dirname(target)
-					return target:sub(-4) == ".sln"
-						and vim.uv.fs_stat(dir .. "/ProjectSettings") ~= nil
-						and vim.startswith(bufname, dir .. "/")
+					if not vim.startswith(bufname, dir .. "/") then
+						return false
+					end
+					-- godot: either format is fine, it keeps whichever one the project has
+					if vim.uv.fs_stat(dir .. "/project.godot") then
+						return true
+					end
+					return target:sub(-4) == ".sln" and vim.uv.fs_stat(dir .. "/ProjectSettings") ~= nil
 				end)
 			end,
 		},

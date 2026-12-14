@@ -75,6 +75,55 @@ end
 -- but breakpoints never bind
 local LOG_FILE = vim.fs.joinpath(vim.fn.stdpath("log"), "vstuc.log")
 
+-- Unity records source paths for code under Packages/ relative to the project root
+-- ("./Packages/com.x/Foo.cs"), while Assets/ code gets a full path. vstuc reports
+-- whatever the symbols say, and nvim-dap hands that straight to bufadd - which
+-- turns a relative one into a nonexistent "/./Packages/..." and opens an empty
+-- buffer. Starting nvim from the project root is no help; nothing on that path
+-- consults cwd. Rewrite them onto the project root on the way in instead.
+--
+-- Anything that doesn't exist on disk is left alone: frames from Unity's own build
+-- machine (/Users/bokken/...) were never ours to map, and a confidently wrong path
+-- is worse than an unresolved one.
+local function absolutize(source, root)
+	if not root or type(source) ~= "table" or type(source.path) ~= "string" then
+		return
+	end
+	if vim.startswith(source.path, "/") then
+		return
+	end
+
+	local resolved = vim.fs.joinpath(root, (source.path:gsub("^%./", "")))
+	if vim.uv.fs_stat(resolved) then
+		source.path = resolved
+	end
+end
+
+-- a source path reaches nvim-dap on stack frames, on each breakpoint the adapter
+-- confirms, and again whenever it moves one; all three need the same treatment.
+-- these run before nvim-dap's own handlers and edit the payload in place.
+local function fix_source_paths(dap)
+	local function root_of(session)
+		return session and session.config and session.config.projectPath
+	end
+
+	dap.listeners.before["stackTrace"]["vstuc-package-paths"] = function(session, _, response)
+		for _, frame in ipairs(response and response.stackFrames or {}) do
+			absolutize(frame.source, root_of(session))
+		end
+	end
+
+	dap.listeners.before["setBreakpoints"]["vstuc-package-paths"] = function(session, _, response)
+		for _, breakpoint in ipairs(response and response.breakpoints or {}) do
+			absolutize(breakpoint.source, root_of(session))
+		end
+	end
+
+	dap.listeners.before["event_breakpoint"]["vstuc-package-paths"] = function(session, body)
+		absolutize(body and body.breakpoint and body.breakpoint.source, root_of(session))
+	end
+end
+
 local configurations = {
 	{
 		type = "vstuc",
@@ -167,6 +216,8 @@ return {
 					disconnect_timeout_sec = 1,
 				},
 			}
+
+			fix_source_paths(dap)
 
 			dap.configurations.cs = dap.configurations.cs or {}
 			vim.list_extend(dap.configurations.cs, configurations)

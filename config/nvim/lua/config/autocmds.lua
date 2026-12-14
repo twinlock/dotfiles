@@ -1,13 +1,12 @@
 -- Autocmds loaded automatically by LazyVim (deferred, shortly after startup).
 
--- Unity integration: com.walcht.ide.neovim sends open-at-line requests to the
--- nvim instance listening on /tmp/nvimsocket. Only claim the socket when this
--- nvim was started inside a Unity project, so a random nvim elsewhere doesn't
--- steal Unity's opens. Runs directly at load time: LazyVim loads this file
--- after VimEnter, so a VimEnter autocmd would never fire.
-local function claim_unity_socket()
-	local socket = "/tmp/nvimsocket"
-	if vim.uv.fs_stat(vim.fn.getcwd() .. "/ProjectSettings") == nil then
+-- Game engine integration: Unity (com.walcht.ide.neovim) and Godot (bin/godot-nvim)
+-- send open-at-line requests to the nvim instance listening on their socket. Only
+-- claim a socket when this nvim was started in that engine's project root, so a
+-- random nvim elsewhere doesn't steal the opens. Runs directly at load time: LazyVim
+-- loads this file after VimEnter, so a VimEnter autocmd would never fire.
+local function claim_engine_socket(marker, socket, title)
+	if vim.uv.fs_stat(vim.fn.getcwd() .. "/" .. marker) == nil then
 		return
 	end
 	-- clean up a stale socket from a crashed session, but leave a live one alone
@@ -15,17 +14,18 @@ local function claim_unity_socket()
 		local ok, chan = pcall(vim.fn.sockconnect, "pipe", socket, { rpc = true })
 		if ok and chan > 0 then
 			vim.fn.chanclose(chan)
-			return -- another Unity nvim is already listening
+			return -- another nvim is already listening for this engine
 		end
 		vim.uv.fs_unlink(socket)
 	end
 	pcall(vim.fn.serverstart, socket)
-	-- title the terminal window "nvimunity" so Unity's wmctrl focus call finds it
+	-- title the terminal window so wmctrl focus calls can find it
 	vim.o.title = true
-	vim.o.titlestring = "nvimunity"
+	vim.o.titlestring = title
 end
 
-claim_unity_socket()
+claim_engine_socket("ProjectSettings", "/tmp/nvimsocket", "nvimunity")
+claim_engine_socket("project.godot", "/tmp/godotsocket", "nvimgodot")
 
 -- C#: don't format on save. Roslyn formatting on a busy Unity solution can
 -- stall :w for seconds, and auto-reformatting Unity code is unwanted anyway.

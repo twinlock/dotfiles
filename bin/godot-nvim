@@ -1,0 +1,77 @@
+#!/bin/sh
+# Opens a file from Godot in neovim, at a line.
+#
+# Godot side, in Editor Settings. C# and GDScript are set separately:
+#   Dotnet > Editor (C#)
+#     External Editor:       Custom
+#     Custom Exec Path:      full path to this script
+#     Custom Exec Path Args: {file} {line}
+#   Text Editor > External (GDScript)
+#     Use External Editor:   on
+#     Exec Path:             full path to this script
+#     Exec Flags:            {file} {line}
+#
+# Reuses the nvim listening on /tmp/godotsocket (claimed in nvim's autocmds.lua when
+# it starts in a Godot project root). If there isn't one, opens a new Ghostty window.
+
+file=$1
+line=${2:-1}
+socket=/tmp/godotsocket
+
+# apps opened from the Dock get a bare PATH, so add the usual nvim homes
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+
+if [ -z "$file" ]; then
+	echo "usage: godot-nvim <file> [line]" >&2
+	exit 1
+fi
+
+# Brings forward the Ghostty that nvim is running in. Each window this script opens is
+# its own Ghostty process, and `open -a Ghostty` always picks the oldest, so walk up from
+# nvim to find the right one.
+focus_mac_terminal() {
+	pid=$(nvim --server "$socket" --remote-expr 'getpid()')
+	while [ "${pid:-0}" -gt 1 ]; do
+		case $(ps -o comm= -p "$pid") in
+		*/ghostty)
+			osascript -l JavaScript -e "ObjC.import('AppKit');
+				\$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid)
+					.activateWithOptions(\$.NSApplicationActivateAllWindows)" >/dev/null
+			return
+			;;
+		esac
+		pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+	done
+	# inside tmux nvim isn't a child of the terminal, so this is the best guess left
+	open -a Ghostty
+}
+
+# --remote-expr rather than --remote-send: sent keys go through keymaps, and ; and :
+# are swapped in keymaps.lua
+if nvim --server "$socket" --remote-expr 1 >/dev/null 2>&1; then
+	nvim --server "$socket" --remote "$file"
+	nvim --server "$socket" --remote-expr "cursor($line, 1)" >/dev/null
+	if [ "$(uname)" = Darwin ]; then
+		focus_mac_terminal
+	elif command -v wmctrl >/dev/null; then
+		wmctrl -a nvimgodot
+	fi
+	exit 0
+fi
+
+# nvim only claims the socket from the project root, so start it there
+root=$(dirname "$file")
+while [ "$root" != / ] && [ ! -f "$root/project.godot" ]; do
+	root=$(dirname "$root")
+done
+[ "$root" = / ] && root=$(dirname "$file")
+
+# go through a login shell so nvim gets the normal PATH (dotnet, node, ...)
+set -- --working-directory="$root" --window-save-state=never \
+	--quit-after-last-window-closed=true \
+	-e "${SHELL:-/bin/sh}" -lic 'exec nvim "+$1" "$2"' godot-nvim "$line" "$file"
+if [ "$(uname)" = Darwin ]; then
+	open -na Ghostty --args "$@"
+else
+	ghostty "$@" >/dev/null 2>&1 &
+fi
